@@ -55,7 +55,7 @@ const RESERVED_SDK_NAMES = new Set([
 ]);
 
 // File extensions eligible for static AST analysis
-const SUPPORTED_EXTENSIONS = new Set([
+export const SUPPORTED_EXTENSIONS = new Set([
   '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs',
   '.py', '.java', '.go', '.vue', '.svelte'
 ]);

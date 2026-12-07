@@ -491,14 +491,19 @@ export async function fetchAuditLog(graph, limit = 100, { repo = null } = {}) {
  * @param {string} flagName - Name of the feature flag (e.g. 'dark_mode')
  * @returns {Promise<object>} Blast radius topology, impacted flags, path depth, signals, and latency
  */
-export async function computeFlagBlastRadius(graph, flagName) {
+export async function computeFlagBlastRadius(graph, flagName, options = {}) {
   const hrtStart = process.hrtime.bigint();
+  const repo = typeof options === 'string' ? options : (options?.repo || '');
 
   const cypher = `
     MATCH (target:FlagsmithFeature {name: $flagName})
+    WHERE ($repo = '' OR target.repo = $repo)
     OPTIONAL MATCH upstreamPath = (target)-[:DEPENDS_ON|GUARDS*1..3]->(up:FlagsmithFeature)
+    WHERE up IS NULL OR $repo = '' OR up.repo = $repo
     OPTIONAL MATCH downstreamPath = (down:FlagsmithFeature)-[:DEPENDS_ON|GUARDS*1..3]->(target)
+    WHERE down IS NULL OR $repo = '' OR down.repo = $repo
     OPTIONAL MATCH blocked = (target)-[:BLOCKS]->(b:FlagsmithFeature)
+    WHERE b IS NULL OR $repo = '' OR b.repo = $repo
     RETURN target.name AS target_flag,
            target.enabled AS target_enabled,
            target.description AS target_description,
@@ -518,7 +523,7 @@ export async function computeFlagBlastRadius(graph, flagName) {
            }) AS blocked_features
   `;
 
-  const result = await graph.query(cypher, { params: { flagName } });
+  const result = await graph.query(cypher, { params: { flagName, repo } });
   const latencyMs = extractLatencyMs(result, hrtStart);
   const row = result.data?.[0];
 
@@ -587,15 +592,20 @@ export async function computeFlagBlastRadius(graph, flagName) {
  * @param {object} graph - FalkorDB graph instance
  * @returns {Promise<{ features: Array<object>, total: number, latency_ms: number }>}
  */
-export async function listFlagsmithFeatures(graph) {
+export async function listFlagsmithFeatures(graph, options = {}) {
   const hrtStart = process.hrtime.bigint();
+  const repo = typeof options === 'string' ? options : (options?.repo || '');
 
   const cypher = `
     MATCH (f:FlagsmithFeature)
-    OPTIONAL MATCH (f)-[out:DEPENDS_ON]->(:FlagsmithFeature)
-    OPTIONAL MATCH (:FlagsmithFeature)-[inc:DEPENDS_ON]->(f)
+    WHERE ($repo = '' OR f.repo = $repo)
+    OPTIONAL MATCH (f)-[out:DEPENDS_ON|GUARDS]->(outTarget:FlagsmithFeature)
+    WHERE outTarget IS NULL OR $repo = '' OR outTarget.repo = $repo
+    OPTIONAL MATCH (incSource:FlagsmithFeature)-[inc:DEPENDS_ON|GUARDS]->(f)
+    WHERE incSource IS NULL OR $repo = '' OR incSource.repo = $repo
     RETURN f.name AS name,
            f.id AS id,
+           f.repo AS repo,
            f.enabled AS enabled,
            f.value AS value,
            f.description AS description,
@@ -605,7 +615,7 @@ export async function listFlagsmithFeatures(graph) {
     ORDER BY incoming_dependents DESC, f.name ASC
   `;
 
-  const result = await graph.query(cypher);
+  const result = await graph.query(cypher, { params: { repo } });
   const latencyMs = extractLatencyMs(result, hrtStart);
 
   const features = (result.data || []).filter(r => !JUNK_FLAG_NAMES.has(r.name)).map(r => ({
@@ -630,13 +640,14 @@ export async function listFlagsmithFeatures(graph) {
  * Flagsmith: Identifies stale feature flags eligible for sunset/removal.
  * A stale flag is enabled, active, but has ZERO downstream dependents relying on it.
  */
-export async function listStaleFlags(graph, { dayThreshold = 90 } = {}) {
+export async function listStaleFlags(graph, { dayThreshold = 90, repo = '' } = {}) {
   const hrtStart = process.hrtime.bigint();
 
   const cypher = `
     MATCH (f:FlagsmithFeature)
-    WHERE f.enabled = true
-    OPTIONAL MATCH (:FlagsmithFeature)-[inc:DEPENDS_ON|GUARDS]->(f)
+    WHERE f.enabled = true AND ($repo = '' OR f.repo = $repo)
+    OPTIONAL MATCH (incSource:FlagsmithFeature)-[inc:DEPENDS_ON|GUARDS]->(f)
+    WHERE incSource IS NULL OR $repo = '' OR incSource.repo = $repo
     WITH f, count(DISTINCT inc) AS incoming_dependents
     WHERE incoming_dependents = 0
     RETURN f.name AS name,
@@ -648,7 +659,7 @@ export async function listStaleFlags(graph, { dayThreshold = 90 } = {}) {
     ORDER BY f.name ASC
   `;
 
-  const result = await graph.query(cypher);
+  const result = await graph.query(cypher, { params: { repo } });
   const latencyMs = extractLatencyMs(result, hrtStart);
 
   const staleFlags = (result.data || []).map(r => ({

@@ -16,7 +16,6 @@ import {
   Play,
   FileCode2,
   ChevronDown,
-  SlidersHorizontal,
   Plus
 } from 'lucide-react';
 import Tooltip from './Tooltip';
@@ -57,6 +56,7 @@ function RadarIcon({ className = 'w-5 h-5', size = 20 }) {
 
 export default function FlagBlastRadiusCard({
   isDarkTheme = true,
+  selectedFlagName: controlledFlagName,
   onSelectFlag,
   connectedRepos = [],
   activeWorkspace = 'demo',
@@ -66,14 +66,29 @@ export default function FlagBlastRadiusCard({
   githubUser = null,
 }) {
   const [features, setFeatures] = useState([]);
-  const [selectedFlagName, setSelectedFlagName] = useState('dark_mode');
+  const [internalFlagName, setInternalFlagName] = useState('');
+  const selectedFlagName = controlledFlagName !== undefined ? controlledFlagName : internalFlagName;
+  const updateSelectedFlag = useCallback((nextName) => {
+    setInternalFlagName(nextName);
+    if (onSelectFlag) onSelectFlag(nextName);
+  }, [onSelectFlag]);
+
   const [blastRadius, setBlastRadius] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isScanningRepo, setIsScanningRepo] = useState(false);
   const [togglePending, setTogglePending] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
+  const [errorIsGateBlock, setErrorIsGateBlock] = useState(false);
   const [successMessage, setSuccessMessage] = useState(null);
   const [isWsDropdownOpen, setIsWsDropdownOpen] = useState(false);
+
+  const dropSession = useCallback(() => {
+    try { localStorage.removeItem('cavdax_user_session'); } catch {}
+    window.dispatchEvent(new CustomEvent('cavdax:user-changed', { detail: null }));
+    setErrorIsGateBlock(false);
+    setErrorMessage('GitHub session expired. Please reconnect your account.');
+  }, []);
 
   // Custom Sliding Pillbar state (Container-Relative, Immune to Flying Bugs)
   const tabRefs = useRef({});
@@ -170,9 +185,18 @@ export function AnalyticsDashboard() {
     try {
       const res = await fetch('/api/flagsmith/scan-code', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: astCode, filePath: 'InspectorSnippet.js' })
+        body: JSON.stringify({
+          code: astCode,
+          filePath: 'InspectorSnippet.js',
+          ...(selectedConnectedRepo?.full_name ? { repo: selectedConnectedRepo.full_name } : {}),
+        }),
       });
+      if (res.status === 401) {
+        dropSession();
+        return;
+      }
       const data = await res.json();
       if (data.success) {
         playApprovalChime();
@@ -189,69 +213,172 @@ export function AnalyticsDashboard() {
     }
   };
 
-  // Fetch all features from Flagsmith & FalkorDB
-  const fetchFeatures = useCallback(async () => {
-    try {
-      const repoParam = selectedConnectedRepo?.full_name ? `?repo=${encodeURIComponent(selectedConnectedRepo.full_name)}` : '';
-      const res = await fetch(`/api/flagsmith/features${repoParam}`);
-      const data = await res.json();
-      if (data.success && Array.isArray(data.features)) {
-        const valid = data.features.filter(f => !JUNK_FLAG_NAMES.has(f.name));
-        setFeatures(valid);
-        if (data.features.length > 0 && (!selectedFlagName || !valid.some(v => v.name === selectedFlagName))) {
-          setSelectedFlagName(data.features[0].name);
-        }
-      }
-    } catch (err) {
-      console.error('[FlagBlastRadius] Failed to fetch features:', err);
-    }
-  }, [selectedFlagName, selectedConnectedRepo]);
+  const activeRepoName = selectedConnectedRepo?.full_name || '';
 
-  // Fetch blast radius for the selected flag
-  const fetchBlastRadius = useCallback(async (flagName) => {
-    if (!flagName) return;
+  // Fetch all features scoped to the selected repository
+  const fetchFeatures = useCallback(async () => {
+    if (!activeRepoName) {
+      setFeatures([]);
+      setBlastRadius(null);
+      setErrorMessage(null);
+      setErrorIsGateBlock(false);
+      updateSelectedFlag('');
+      return;
+    }
+
     setIsLoading(true);
     setErrorMessage(null);
+    setErrorIsGateBlock(false);
     try {
-      const res = await fetch(`/api/flagsmith/blast-radius/${encodeURIComponent(flagName)}`);
+      const res = await fetch(`/api/flagsmith/features?repo=${encodeURIComponent(activeRepoName)}`, {
+        credentials: 'include',
+      });
+      if (res.status === 401) {
+        setFeatures([]);
+        setBlastRadius(null);
+        dropSession();
+        return;
+      }
       const data = await res.json();
-      if (data.success) {
-        setBlastRadius(data);
+      if (res.ok && data.success && Array.isArray(data.features)) {
+        const valid = data.features.filter(f => !JUNK_FLAG_NAMES.has(f.name));
+        setFeatures(valid);
+        if (valid.length === 0) {
+          updateSelectedFlag('');
+          setBlastRadius(null);
+        } else if (!selectedFlagName || !valid.some(v => v.name === selectedFlagName)) {
+          updateSelectedFlag(valid[0].name);
+        }
+      } else {
+        setFeatures([]);
+        setBlastRadius(null);
+        setErrorMessage(data.error || `Failed to load flags (HTTP ${res.status})`);
       }
     } catch (err) {
-      console.error('[FlagBlastRadius] Failed to fetch blast radius:', err);
+      setFeatures([]);
+      setBlastRadius(null);
+      setErrorMessage(err.message || 'Network error while fetching repository flags.');
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [activeRepoName, selectedFlagName, updateSelectedFlag, dropSession]);
+
+  // Fetch blast radius for the selected flag in the active repository
+  const fetchBlastRadius = useCallback(async (flagName) => {
+    if (!flagName || !activeRepoName) return;
+    setIsLoading(true);
+    setErrorMessage(null);
+    setErrorIsGateBlock(false);
+    try {
+      const res = await fetch(
+        `/api/flagsmith/blast-radius/${encodeURIComponent(flagName)}?repo=${encodeURIComponent(activeRepoName)}`,
+        { credentials: 'include' }
+      );
+      if (res.status === 401) {
+        dropSession();
+        return;
+      }
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setBlastRadius(data);
+      } else {
+        setErrorMessage(data.error || `Failed to compute blast radius (HTTP ${res.status})`);
+      }
+    } catch (err) {
+      setErrorMessage(err.message || 'Network error while computing blast radius.');
+    } finally {
+      setIsLoading(false);
+    }
+  }, [activeRepoName, dropSession]);
 
   useEffect(() => {
     fetchFeatures();
   }, [fetchFeatures]);
 
   useEffect(() => {
-    if (selectedFlagName) {
+    if (selectedFlagName && activeRepoName) {
       fetchBlastRadius(selectedFlagName);
     }
-  }, [selectedFlagName, fetchBlastRadius]);
+  }, [selectedFlagName, activeRepoName, fetchBlastRadius]);
 
-  // Trigger full 3-signal re-sync
+  // Scan connected GitHub repository for Flagsmith SDK calls (Signal 2 AST)
+  const handleScanRepo = async () => {
+    if (!activeRepoName) {
+      if (onConnectRepo) onConnectRepo();
+      return;
+    }
+    playClick();
+    setIsScanningRepo(true);
+    setSuccessMessage(null);
+    setErrorMessage(null);
+    setErrorIsGateBlock(false);
+    try {
+      const res = await fetch('/api/flagsmith/scan-repo', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          repo: activeRepoName,
+          branch: selectedConnectedRepo?.default_branch || 'main',
+        }),
+      });
+      if (res.status === 401) {
+        dropSession();
+        return;
+      }
+      const data = await res.json();
+      if (res.ok && data.success) {
+        playApprovalChime();
+        setSuccessMessage(
+          `Scanned ${data.filesScanned} file(s) in ${activeRepoName}: ${data.featuresIngested} flag(s) and ${data.dependenciesIngested} AST dependency edge(s) indexed (${data.latencyMs} ms).`
+        );
+        await fetchFeatures();
+      } else {
+        playRejectBuzz();
+        setErrorMessage(data.error || `Repository scan failed (HTTP ${res.status})`);
+      }
+    } catch (err) {
+      playRejectBuzz();
+      setErrorMessage(err.message || 'Repository scan failed.');
+    } finally {
+      setIsScanningRepo(false);
+    }
+  };
+
+  // Trigger Flagsmith API tag sync for the active repository
   const handleSyncAllSignals = async () => {
+    if (!activeRepoName) {
+      setErrorIsGateBlock(false);
+      setErrorMessage('Select or connect a repository before syncing Flagsmith tags.');
+      return;
+    }
     playClick();
     setIsSyncing(true);
     setSuccessMessage(null);
     setErrorMessage(null);
+    setErrorIsGateBlock(false);
     try {
-      const res = await fetch('/api/flagsmith/sync', { method: 'POST' });
+      const res = await fetch('/api/flagsmith/sync', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repo: activeRepoName }),
+      });
+      if (res.status === 401) {
+        dropSession();
+        return;
+      }
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         playApprovalChime();
-        setSuccessMessage(`Synchronized: ${data.totalDependenciesIngested || data.dependenciesIngested || 0} dependency edges indexed into FalkorDB.`);
+        setSuccessMessage(
+          data.message || `Synchronized ${data.totalDependenciesIngested || 0} dependency edge(s) for ${activeRepoName}.`
+        );
         await fetchFeatures();
         if (selectedFlagName) await fetchBlastRadius(selectedFlagName);
       } else {
         playRejectBuzz();
-        setErrorMessage(data.error || 'Failed to sync');
+        setErrorMessage(data.error || 'Failed to sync Flagsmith flags');
       }
     } catch (err) {
       playRejectBuzz();
@@ -263,10 +390,11 @@ export function AnalyticsDashboard() {
 
   // Safe Toggle handler with bi-directional safety checks
   const handleSafeToggle = async (force = false) => {
-    if (!blastRadius) return;
+    if (!blastRadius || !activeRepoName) return;
     playClick();
     setTogglePending(true);
     setErrorMessage(null);
+    setErrorIsGateBlock(false);
     setSuccessMessage(null);
 
     const nextState = !blastRadius.enabled;
@@ -274,20 +402,28 @@ export function AnalyticsDashboard() {
     try {
       const res = await fetch('/api/flagsmith/safe-toggle', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           flagName: selectedFlagName,
           enabled: nextState,
-          force
-        })
+          force,
+          repo: activeRepoName,
+        }),
       });
+
+      if (res.status === 401) {
+        dropSession();
+        return;
+      }
 
       const data = await res.json();
 
       if (res.status === 409) {
         playAlert();
+        setErrorIsGateBlock(true);
         setErrorMessage(data.message);
-      } else if (data.success) {
+      } else if (res.ok && data.success) {
         playApprovalChime();
         setSuccessMessage(`Flag '${selectedFlagName}' toggled ${nextState ? 'ON' : 'OFF'} successfully.`);
         await fetchFeatures();
@@ -370,9 +506,9 @@ export function AnalyticsDashboard() {
               }}
               className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-mono border border-slate-300/80 dark:border-white/10 bg-slate-100 dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 text-slate-800 dark:text-slate-200 transition-colors cursor-pointer select-none"
             >
-              <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+              <GitBranch className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
               <span className="font-semibold truncate max-w-[130px] sm:max-w-[190px]">
-                {selectedConnectedRepo ? (selectedConnectedRepo.full_name || selectedConnectedRepo.name) : 'Demo: Flagsmith Sandbox'}
+                {selectedConnectedRepo ? (selectedConnectedRepo.full_name || selectedConnectedRepo.name) : 'No repository selected'}
               </span>
               <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform ${isWsDropdownOpen ? 'rotate-180' : ''}`} />
             </button>
@@ -390,30 +526,8 @@ export function AnalyticsDashboard() {
                     Select Target Repository
                   </div>
 
-                  <button
-                    onClick={() => {
-                      playClick();
-                      if (onSelectWorkspace) onSelectWorkspace('demo', null);
-                      setIsWsDropdownOpen(false);
-                    }}
-                    className={`w-full flex items-center justify-between p-2 rounded-lg text-left transition-all cursor-pointer ${
-                      activeWorkspace === 'demo' && !selectedConnectedRepo
-                        ? 'bg-slate-100 dark:bg-white/10 text-slate-950 dark:text-white font-bold border border-slate-300 dark:border-white/20'
-                        : 'hover:bg-slate-100 dark:hover:bg-white/5 text-slate-800 dark:text-slate-200'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <SlidersHorizontal className="w-3.5 h-3.5 text-slate-700 dark:text-slate-300 shrink-0" />
-                      <div className="truncate">
-                        <div className="text-xs truncate">Demo: Flagsmith Sandbox</div>
-                        <div className="text-[10px] font-normal text-slate-500 dark:text-slate-400">Canonical 3-Signal Mesh</div>
-                      </div>
-                    </div>
-                    {activeWorkspace === 'demo' && !selectedConnectedRepo && <Check className="w-3.5 h-3.5 text-slate-950 dark:text-white shrink-0 ml-2" />}
-                  </button>
-
-                  {connectedRepos && connectedRepos.length > 0 && (
-                    <div className="my-1 border-t border-slate-100 dark:border-white/10 pt-1">
+                  {connectedRepos && connectedRepos.length > 0 ? (
+                    <div className="my-1">
                       <div className="px-2 py-1 text-[9px] uppercase tracking-wider text-slate-400">
                         Connected Repositories ({connectedRepos.length})
                       </div>
@@ -447,6 +561,10 @@ export function AnalyticsDashboard() {
                         );
                       })}
                     </div>
+                  ) : (
+                    <div className="px-2 py-2.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      No connected repositories yet.
+                    </div>
                   )}
 
                   {onConnectRepo && (
@@ -460,7 +578,7 @@ export function AnalyticsDashboard() {
                         className="w-full flex items-center gap-2 p-2 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-white/5 text-slate-700 dark:text-slate-300 transition-colors cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5 text-slate-500" />
-                        <span className="text-xs">Connect Another Repository</span>
+                        <span className="text-xs">Connect Repository</span>
                       </button>
                     </div>
                   )}
@@ -495,10 +613,23 @@ export function AnalyticsDashboard() {
             </button>
           </div>
 
-          <Tooltip content="Re-mine AST, Git coupling, and Flagsmith tags">
+          {activeRepoName && (
+            <Tooltip content="Scan repository source files for Flagsmith SDK calls">
+              <button
+                onClick={handleScanRepo}
+                disabled={isScanningRepo}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono font-semibold bg-slate-950 hover:bg-slate-900 text-white dark:bg-white dark:hover:bg-slate-100 dark:text-slate-950 transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <Code2 className={`w-3.5 h-3.5 ${isScanningRepo ? 'animate-spin' : ''}`} />
+                <span>{isScanningRepo ? 'Scanning...' : 'Scan Repo'}</span>
+              </button>
+            </Tooltip>
+          )}
+
+          <Tooltip content="Sync Flagsmith API tags for the selected repository">
             <button
               onClick={handleSyncAllSignals}
-              disabled={isSyncing}
+              disabled={isSyncing || !activeRepoName}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-white/10 hover:bg-slate-100 dark:hover:bg-white/5 text-slate-700 dark:text-slate-300 transition-colors disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
@@ -512,6 +643,7 @@ export function AnalyticsDashboard() {
       {activeTab === 'radar' && (
         <>
           {/* Feature Selector Sliding Pillbar */}
+          {activeRepoName && features.length > 0 && (
           <div className="py-6">
             <label className="block text-xs font-mono font-semibold text-slate-500 dark:text-slate-400 mb-3 uppercase tracking-wider">
               Select Feature Flag
@@ -543,7 +675,7 @@ export function AnalyticsDashboard() {
                     }}
                     onClick={() => {
                       playClick();
-                      setSelectedFlagName(feat.name);
+                      updateSelectedFlag(feat.name);
                     }}
                     className={`relative z-10 flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-mono whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer select-none ${
                       isSelected
@@ -566,6 +698,7 @@ export function AnalyticsDashboard() {
               })}
             </div>
           </div>
+          )}
 
           {/* Notification Banners */}
           <AnimatePresence>
@@ -574,21 +707,25 @@ export function AnalyticsDashboard() {
                 initial={{ opacity: 0, y: -6 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -6 }}
-                className="mb-4 p-3.5 rounded-xl border border-rose-500/20 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs flex items-start justify-between gap-3"
+                className="my-4 p-3.5 rounded-xl border border-rose-500/20 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs flex items-start justify-between gap-3"
               >
                 <div className="flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                   <div>
-                    <span className="font-bold">Safety Invariant Blocked: </span>
+                    <span className="font-bold">
+                      {errorIsGateBlock ? 'Safety Invariant Blocked: ' : 'Radar Error: '}
+                    </span>
                     <span>{errorMessage}</span>
                   </div>
                 </div>
-                <button
-                  onClick={() => handleSafeToggle(true)}
-                  className="shrink-0 px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] transition-colors cursor-pointer"
-                >
-                  Force Override
-                </button>
+                {errorIsGateBlock && (
+                  <button
+                    onClick={() => handleSafeToggle(true)}
+                    className="shrink-0 px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] transition-colors cursor-pointer"
+                  >
+                    Force Override
+                  </button>
+                )}
               </motion.div>
             )}
 
@@ -597,7 +734,7 @@ export function AnalyticsDashboard() {
                 initial={{ opacity: 0, y: -6 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -6 }}
-                className="mb-4 p-3 rounded-xl border border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs flex items-center gap-2"
+                className="my-4 p-3 rounded-xl border border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs flex items-center gap-2"
               >
                 <Check className="w-4 h-4 shrink-0" strokeWidth={2.5} />
                 <span>{successMessage}</span>
@@ -605,8 +742,53 @@ export function AnalyticsDashboard() {
             )}
           </AnimatePresence>
 
-          {/* Main Flag Telemetry Grid */}
-          {blastRadius && (
+          {/* Empty States (No repo selected OR Unscanned repo) */}
+          {!activeRepoName && (
+            <div className="my-8 p-10 rounded-2xl border border-dashed border-slate-300 dark:border-white/15 bg-slate-50/50 dark:bg-white/[0.02] text-center flex flex-col items-center justify-center gap-3">
+              <GitBranch className="w-7 h-7 text-slate-400" />
+              <div className="text-sm font-mono font-bold text-slate-900 dark:text-white">
+                No repository selected
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md">
+                Connect or select a GitHub repository to inspect its Flagsmith feature flags and AST dependency graph.
+              </p>
+              {onConnectRepo && (
+                <button
+                  onClick={() => {
+                    playClick();
+                    onConnectRepo();
+                  }}
+                  className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-mono font-bold bg-slate-950 hover:bg-slate-900 text-white dark:bg-white dark:hover:bg-slate-100 dark:text-slate-950 transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Connect Repository</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {activeRepoName && features.length === 0 && !isLoading && (
+            <div className="my-8 p-10 rounded-2xl border border-dashed border-slate-300 dark:border-white/15 bg-slate-50/50 dark:bg-white/[0.02] text-center flex flex-col items-center justify-center gap-3">
+              <Code2 className="w-7 h-7 text-slate-400" />
+              <div className="text-sm font-mono font-bold text-slate-900 dark:text-white">
+                No flags recorded for {activeRepoName}
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md">
+                Scan this repository to extract Flagsmith SDK calls and build its dependency graph.
+              </p>
+              <button
+                onClick={handleScanRepo}
+                disabled={isScanningRepo}
+                className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-mono font-bold bg-slate-950 hover:bg-slate-900 text-white dark:bg-white dark:hover:bg-slate-100 dark:text-slate-950 transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <Code2 className={`w-3.5 h-3.5 ${isScanningRepo ? 'animate-spin' : ''}`} />
+                <span>{isScanningRepo ? 'Scanning Repository...' : 'Scan Repository'}</span>
+              </button>
+            </div>
+          )}
+
+          {/* Main Flag Dependency Grid */}
+          {blastRadius && activeRepoName && features.length > 0 && (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 lg:gap-6 pt-2">
               {/* Column 1: Flag State & Safe Toggle */}
               <div className="p-6 rounded-2xl border border-slate-200/80 dark:border-white/10 bg-slate-50/50 dark:bg-white/[0.02] flex flex-col justify-between shadow-xs">
@@ -642,7 +824,7 @@ export function AnalyticsDashboard() {
                     </button>
                   </div>
                   <div className="mt-3 text-[11px] font-mono text-slate-400 dark:text-slate-500">
-                    FalkorDB Traversal: {blastRadius.latency_ms || 0.1} ms
+                    FalkorDB Traversal: {typeof blastRadius.latency_ms === 'number' ? `${blastRadius.latency_ms} ms` : 'unavailable'}
                   </div>
                 </div>
               </div>

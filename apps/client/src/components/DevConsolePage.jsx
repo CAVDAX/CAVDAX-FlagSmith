@@ -83,17 +83,17 @@ const FALLBACK_DATA = {
     mcp_rate_limit_per_min: 600
   },
   flagsmith: {
-    connected: true,
+    connected: false,
     api_url: 'http://flagsmith-api:8000/api/v1/',
-    feature_count: 20,
-    stale_count: 1,
+    feature_count: null,
+    stale_count: null,
     graph_name: 'cavdax_flagsmith_graph',
     mcp_tools_active: 6,
     mcp_package: '@cavdax/flagsmith-mcp@1.0.3',
     signals: {
-      signal_1_api: 'CONNECTED (v2.295.2 API)',
-      signal_2_ast: 'ACTIVE (Tree-sitter/Babel AST)',
-      signal_3_git: 'ACTIVE (Jaccard Temporal Co-change)'
+      signal_1_api: 'UNAVAILABLE (Offline)',
+      signal_2_ast: 'ACTIVE (AstScanner)',
+      signal_3_git: 'AVAILABLE'
     }
   },
   falkordb: {
@@ -294,11 +294,11 @@ export default function DevConsolePage() {
               title="Flagsmith Track 03 Subsystem"
               badge={<span className="text-[10px] font-mono text-emerald-400 font-bold">3-SIGNAL ACTIVE</span>}
             >
-              <TelRow label="Flagsmith API" value={data.flagsmith?.signals?.signal_1_api || 'CONNECTED (v2.295.2)'} />
-              <TelRow label="Synchronized Flags" value={`${data.flagsmith?.feature_count || 20} Flags`} />
-              <TelRow label="Signal 2: Static AST" value={data.flagsmith?.signals?.signal_2_ast || 'ACTIVE (Babel AST)'} />
-              <TelRow label="Signal 3: Git Coupler" value={data.flagsmith?.signals?.signal_3_git || 'ACTIVE (Jaccard Miner)'} />
-              <TelRow label="Stale Sunset Candidates" value={`${data.flagsmith?.stale_count || 1} Detected`} />
+              <TelRow label="Flagsmith API" value={data.flagsmith?.signals?.signal_1_api || 'UNAVAILABLE'} />
+              <TelRow label="Synchronized Flags" value={data.flagsmith?.feature_count != null ? `${data.flagsmith.feature_count} Flags` : 'Unavailable'} />
+              <TelRow label="Signal 2: Static AST" value={data.flagsmith?.signals?.signal_2_ast || 'ACTIVE (AstScanner)'} />
+              <TelRow label="Signal 3: Git Coupler" value={data.flagsmith?.signals?.signal_3_git || 'AVAILABLE'} />
+              <TelRow label="Stale Sunset Candidates" value={data.flagsmith?.stale_count != null ? `${data.flagsmith.stale_count} Detected` : 'Unavailable'} />
               <TelRow label="Published MCP Package" value={data.flagsmith?.mcp_package || '@cavdax/flagsmith-mcp@1.0.3'} />
             </SectionCard>
 

@@ -254,6 +254,7 @@ export default function App() {
     }
   });
   const [selectedConnectedRepo, setSelectedConnectedRepo] = useState(null);
+  const [selectedFlagName, setSelectedFlagName] = useState('');
   const [divergenceAlert, setDivergenceAlert] = useState(null);
   const [isSimulatingAlertGlobal, setIsSimulatingAlertGlobal] = useState(false);
 
@@ -424,10 +425,15 @@ export default function App() {
     const handleHackathonChange = (e) => {
       setActiveTierKey(e.detail?.enabled ? 'enterprise' : (localStorage.getItem('cavdax_tier') || 'free'));
     };
+    const handleUserChange = (e) => {
+      setGithubUser(e.detail ?? false);
+    };
     window.addEventListener('cavdax:hackathon-mode-changed', handleHackathonChange);
+    window.addEventListener('cavdax:user-changed', handleUserChange);
     return () => {
       window.removeEventListener('cavdax:tier-changed', handleTierChange);
       window.removeEventListener('cavdax:hackathon-mode-changed', handleHackathonChange);
+      window.removeEventListener('cavdax:user-changed', handleUserChange);
     };
   }, []);
 
@@ -1613,13 +1619,14 @@ export default function App() {
               connectedRepos={connectedRepos}
               activeWorkspace={activeWorkspace}
               selectedConnectedRepo={selectedConnectedRepo}
+              selectedFlagName={selectedFlagName}
               onSelectWorkspace={(wsId, repo) => {
                 setActiveWorkspace(wsId);
                 setSelectedConnectedRepo(repo || null);
               }}
-              onConnectRepo={() => setIsConnectModalOpen(true)}
+              onConnectRepo={() => setIsConnectRepoModalOpen(true)}
               githubUser={githubUser}
-              onSelectFlag={() => {}}
+              onSelectFlag={(flagName) => setSelectedFlagName(flagName || '')}
             />
           </div>
         </SubsystemErrorBoundary>

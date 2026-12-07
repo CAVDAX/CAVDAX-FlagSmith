@@ -68,9 +68,9 @@ const FAQS = [
 
   {
 
-    q: "What is 'Silent Cache Rot' in autonomous AI coding agents?",
+    q: "What is 'Feature Flag Blindness' in autonomous AI coding agents?",
 
-    a: "When codebases evolve, vector embeddings continue retrieving deprecated decisions due to high semantic similarity. Agents silently write stale, broken code without realizing the architectural rule was superseded."
+    a: "When codebases evolve, agents toggle Flagsmith flags without seeing multi-hop dependencies across tags, AST guards, and git history. Disabling a parent flag silently breaks downstream features or leaves upstream prerequisites unsatisfied."
 
   },
 
@@ -1114,7 +1114,7 @@ export default function LandingPage({
 
 
 
-          {/* Problem Card 2 (1-Column): Silent Cache Rot */}
+          {/* Problem Card 2 (1-Column): Blind Flag Toggles */}
 
           <div className="neo-glass-card p-7 sm:p-9 flex flex-col justify-between text-left relative overflow-hidden group">
 
@@ -1130,7 +1130,7 @@ export default function LandingPage({
 
                 <h3 className="text-xl font-bold text-slate-950 dark:text-white tracking-tight">
 
-                  Silent Cache Rot
+                  Blind Flag Toggles
 
                 </h3>
 
@@ -1140,7 +1140,7 @@ export default function LandingPage({
 
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed mb-4">
 
-                Static embeddings drift out of sync as git commits mutate code.
+                Flagsmith tags and code guards drift out of sync across commits.
 
               </p>
 
@@ -1148,11 +1148,11 @@ export default function LandingPage({
 
               <div className="p-3.5 rounded-xl bg-slate-100/80 dark:bg-black/40 border border-slate-200 dark:border-white/5 font-mono text-[11px] space-y-1.5 text-slate-700 dark:text-slate-300">
 
-                <div className="text-slate-600 dark:text-slate-400 font-medium"># Git State vs Vector DB:</div>
+                <div className="text-slate-600 dark:text-slate-400 font-medium"># Flagsmith Toggle Check:</div>
 
-                <div className="text-rose-700 dark:text-rose-400 font-bold">DESYNC: 42 Commits Behind</div>
+                <div className="text-rose-700 dark:text-rose-400 font-bold">BLOCKED: 2 Active Dependents</div>
 
-                <div className="text-slate-600 dark:text-slate-400 text-[10px]">Stale Invariant Ingested</div>
+                <div className="text-slate-600 dark:text-slate-400 text-[10px]">AST Guard Dependency Detected</div>
 
               </div>
 
@@ -1347,7 +1347,7 @@ export default function LandingPage({
 
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 max-w-lg mx-auto mt-2 font-sans">
 
-            Technical clarity on causal graph provenance, silent cache rot elimination, and enclosed MCP gating.
+            Technical clarity on Flagsmith blast radius verification, 3-signal AST discovery, and enclosed MCP gating.
 
           </p>
 

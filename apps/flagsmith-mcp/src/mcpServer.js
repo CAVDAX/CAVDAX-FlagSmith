@@ -19,6 +19,10 @@ export const TOOLS = [
         flag_name: {
           type: 'string',
           description: 'The feature flag name (e.g. "dark_mode", "premium_analytics").'
+        },
+        repo: {
+          type: 'string',
+          description: 'Optional repository slug (owner/name) to scope the blast radius query.'
         }
       },
       required: ['flag_name']
@@ -41,6 +45,10 @@ export const TOOLS = [
         force: {
           type: 'boolean',
           description: 'Set to true to bypass safety gates and force-toggle even if breaking changes exist.'
+        },
+        repo: {
+          type: 'string',
+          description: 'Optional repository slug (owner/name) to scope the toggle.'
         }
       },
       required: ['flag_name', 'enabled']
@@ -51,7 +59,12 @@ export const TOOLS = [
     description: 'Flagsmith Integration: Lists all registered feature flags, their current enabled status, tag-declared dependencies, and topological degree counts.',
     inputSchema: {
       type: 'object',
-      properties: {}
+      properties: {
+        repo: {
+          type: 'string',
+          description: 'Optional repository slug (owner/name) to filter features.'
+        }
+      }
     }
   },
   {
@@ -67,6 +80,10 @@ export const TOOLS = [
         file_path: {
           type: 'string',
           description: 'Optional file path or name (e.g. "App.jsx", "checkout.ts"). Defaults to "snippet.js".'
+        },
+        repo: {
+          type: 'string',
+          description: 'Optional repository slug (owner/name) to enrich live flag state.'
         }
       },
       required: ['code']
@@ -77,7 +94,12 @@ export const TOOLS = [
     description: 'Flagsmith Integration: Triggers bidirectional synchronization between the self-hosted Flagsmith instance and the FalkorDB GraphBLAS dependency matrix across all 3 signals (Tags, AST, and Git).',
     inputSchema: {
       type: 'object',
-      properties: {}
+      properties: {
+        repo: {
+          type: 'string',
+          description: 'Optional repository slug (owner/name) to scope synced nodes.'
+        }
+      }
     }
   },
   {
@@ -89,6 +111,10 @@ export const TOOLS = [
         days: {
           type: 'number',
           description: 'Inactivity threshold in days (defaults to 90).'
+        },
+        repo: {
+          type: 'string',
+          description: 'Optional repository slug (owner/name) to filter stale flags.'
         }
       }
     }
@@ -105,8 +131,9 @@ export async function fetchGateway(endpoint, options = {}) {
 }
 
 export async function handleToolCall(name, args = {}) {
+  const repoQs = args.repo ? `?repo=${encodeURIComponent(args.repo)}` : '';
   if (name === 'get_flag_blast_radius') {
-    const data = await fetchGateway(`/flagsmith/blast-radius/${encodeURIComponent(args.flag_name)}`);
+    const data = await fetchGateway(`/flagsmith/blast-radius/${encodeURIComponent(args.flag_name)}${repoQs}`);
     return {
       content: [
         {
@@ -121,7 +148,8 @@ export async function handleToolCall(name, args = {}) {
       body: JSON.stringify({
         flagName: args.flag_name,
         enabled: args.enabled,
-        force: Boolean(args.force)
+        force: Boolean(args.force),
+        ...(args.repo ? { repo: args.repo } : {}),
       })
     });
     return {
@@ -134,7 +162,7 @@ export async function handleToolCall(name, args = {}) {
       isError: !data.success
     };
   } else if (name === 'list_flagsmith_features') {
-    const data = await fetchGateway('/flagsmith/features');
+    const data = await fetchGateway(`/flagsmith/features${repoQs}`);
     return {
       content: [
         {
@@ -148,7 +176,8 @@ export async function handleToolCall(name, args = {}) {
       method: 'POST',
       body: JSON.stringify({
         code: args.code,
-        filePath: args.file_path || 'snippet.js'
+        filePath: args.file_path || 'snippet.js',
+        ...(args.repo ? { repo: args.repo } : {}),
       })
     });
     return {
@@ -162,7 +191,8 @@ export async function handleToolCall(name, args = {}) {
     };
   } else if (name === 'sync_flagsmith_graph') {
     const data = await fetchGateway('/flagsmith/sync', {
-      method: 'POST'
+      method: 'POST',
+      body: JSON.stringify(args.repo ? { repo: args.repo } : {})
     });
     return {
       content: [
@@ -175,7 +205,10 @@ export async function handleToolCall(name, args = {}) {
     };
   } else if (name === 'list_stale_flags') {
     const days = args.days || 90;
-    const data = await fetchGateway(`/flagsmith/stale?days=${encodeURIComponent(days)}`);
+    const staleQs = args.repo
+      ? `?days=${encodeURIComponent(days)}&repo=${encodeURIComponent(args.repo)}`
+      : `?days=${encodeURIComponent(days)}`;
+    const data = await fetchGateway(`/flagsmith/stale${staleQs}`);
     return {
       content: [
         {
