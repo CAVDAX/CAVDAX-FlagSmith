@@ -221,7 +221,8 @@ export class CavdaxMcpServer {
         parameters: {
           type: 'object',
           properties: {
-            flag_name: { type: 'string', description: 'The feature flag name (e.g. "dark_mode", "premium_analytics").' }
+            flag_name: { type: 'string', description: 'The feature flag name (e.g. "dark_mode", "premium_analytics").' },
+            repo: { type: 'string', description: 'Optional repository slug (owner/name) to scope the blast radius query.' }
           },
           required: ['flag_name']
         }
@@ -234,7 +235,8 @@ export class CavdaxMcpServer {
           properties: {
             flag_name: { type: 'string', description: 'The feature flag name to toggle.' },
             enabled: { type: 'boolean', description: 'The target boolean state (true to enable, false to disable).' },
-            force: { type: 'boolean', description: 'Set to true to bypass safety gates and force-toggle even if breaking changes exist.' }
+            force: { type: 'boolean', description: 'Set to true to bypass safety gates and force-toggle even if breaking changes exist.' },
+            repo: { type: 'string', description: 'Optional repository slug (owner/name) to scope the toggle.' }
           },
           required: ['flag_name', 'enabled']
         }
@@ -244,7 +246,9 @@ export class CavdaxMcpServer {
         description: 'Flagsmith Integration: Lists all registered feature flags, their current enabled status, tag-declared dependencies, and topological degree counts.',
         parameters: {
           type: 'object',
-          properties: {}
+          properties: {
+            repo: { type: 'string', description: 'Optional repository slug (owner/name) to filter features.' }
+          }
         }
       },
       {
@@ -254,7 +258,8 @@ export class CavdaxMcpServer {
           type: 'object',
           properties: {
             code: { type: 'string', description: 'The source code string to scan for Flagsmith SDK calls.' },
-            file_path: { type: 'string', description: 'Optional file path or name (e.g. "App.jsx", "checkout.ts"). Defaults to "snippet.js".' }
+            file_path: { type: 'string', description: 'Optional file path or name (e.g. "App.jsx", "checkout.ts"). Defaults to "snippet.js".' },
+            repo: { type: 'string', description: 'Optional repository slug (owner/name) to enrich live flag state.' }
           },
           required: ['code']
         }
@@ -264,7 +269,9 @@ export class CavdaxMcpServer {
         description: 'Flagsmith Integration: Triggers bidirectional synchronization between the self-hosted Flagsmith instance and the FalkorDB GraphBLAS dependency matrix across all 3 signals (Tags, AST, and Git).',
         parameters: {
           type: 'object',
-          properties: {}
+          properties: {
+            repo: { type: 'string', description: 'Optional repository slug (owner/name) to scope synced nodes.' }
+          }
         }
       },
       {
@@ -273,7 +280,8 @@ export class CavdaxMcpServer {
         parameters: {
           type: 'object',
           properties: {
-            days: { type: 'number', description: 'Inactivity threshold in days (defaults to 90).' }
+            days: { type: 'number', description: 'Inactivity threshold in days (defaults to 90).' },
+            repo: { type: 'string', description: 'Optional repository slug (owner/name) to filter stale flags.' }
           }
         }
       }
@@ -780,11 +788,11 @@ export class CavdaxMcpServer {
   /**
    * Flagsmith: Computes topological blast radius across FalkorDB GraphBLAS matrix
    */
-  async executeGetFlagBlastRadius({ flag_name }) {
+  async executeGetFlagBlastRadius({ flag_name, repo = '' }) {
     if (!flag_name) {
       return { isError: true, message: 'flag_name is required' };
     }
-    const report = await computeFlagBlastRadius(this.graph, flag_name);
+    const report = await computeFlagBlastRadius(this.graph, flag_name, { repo });
     return {
       status: 'SUCCESS',
       ...report
@@ -794,12 +802,22 @@ export class CavdaxMcpServer {
   /**
    * Flagsmith: Validates and applies safe feature toggle
    */
-  async executeSafeToggleFlag({ flag_name, enabled, force = false }) {
+  async executeSafeToggleFlag({ flag_name, enabled, force = false, repo = '' }) {
     if (!flag_name) {
       return { isError: true, message: 'flag_name is required' };
     }
 
-    const blast = await computeFlagBlastRadius(this.graph, flag_name);
+    const blast = await computeFlagBlastRadius(this.graph, flag_name, { repo });
+
+    if (repo && !blast.found) {
+      return {
+        isError: true,
+        gate_verdict: 'FLAG_NOT_IN_REPO',
+        flag_name,
+        repo,
+        message: `Flag '${flag_name}' was not found in repository '${repo}'. Scan or sync the repository first.`,
+      };
+    }
 
     if (enabled === false && blast.downstream_impact_count > 0 && !force) {
       return {
@@ -825,13 +843,15 @@ export class CavdaxMcpServer {
 
     await this.graph.query(`
       MATCH (f:FlagsmithFeature {name: $flag_name})
+      WHERE ($repo = '' OR f.repo = $repo)
       SET f.enabled = $enabled, f.updatedAt = timestamp()
       RETURN f.name AS name
-    `, { params: { flag_name, enabled: Boolean(enabled) } });
+    `, { params: { flag_name, enabled: Boolean(enabled), repo: repo || '' } });
 
     return {
       status: 'SUCCESS',
       flag_name,
+      repo: repo || '',
       enabled: Boolean(enabled),
       forced: Boolean(force),
       blast_radius: blast
@@ -841,8 +861,8 @@ export class CavdaxMcpServer {
   /**
    * Flagsmith: Lists all synchronized features and degree metrics
    */
-  async executeListFlagsmithFeatures() {
-    const list = await listFlagsmithFeatures(this.graph);
+  async executeListFlagsmithFeatures({ repo = '' } = {}) {
+    const list = await listFlagsmithFeatures(this.graph, { repo });
     return {
       status: 'SUCCESS',
       ...list
@@ -852,7 +872,7 @@ export class CavdaxMcpServer {
   /**
    * Flagsmith: Analyzes code AST for SDK invocations, dependencies, and live production states
    */
-  async executeScanCodeForFlags({ code, file_path = 'snippet.js' } = {}) {
+  async executeScanCodeForFlags({ code, file_path = 'snippet.js', repo = '' } = {}) {
     if (!code || typeof code !== 'string') {
       return { isError: true, message: 'code string is required to scan for Flagsmith SDK calls.' };
     }
@@ -864,7 +884,7 @@ export class CavdaxMcpServer {
       let flagMeta = { name: flagName, exists: false, enabled: null, risk_tier: 'UNKNOWN' };
       if (this.graph) {
         try {
-          const record = await computeFlagBlastRadius(this.graph, flagName);
+          const record = await computeFlagBlastRadius(this.graph, flagName, { repo });
           if (record && record.found) {
             flagMeta = {
               name: flagName,
@@ -904,9 +924,9 @@ export class CavdaxMcpServer {
   /**
    * Flagsmith: Identifies stale feature flags with zero downstream dependents (candidates for sunset/removal)
    */
-  async executeListStaleFlags({ days = 90 } = {}) {
+  async executeListStaleFlags({ days = 90, repo = '' } = {}) {
     if (this.graph) {
-      const data = await listStaleFlags(this.graph, { dayThreshold: Number(days) || 90 });
+      const data = await listStaleFlags(this.graph, { dayThreshold: Number(days) || 90, repo });
       return {
         status: 'SUCCESS',
         ...data

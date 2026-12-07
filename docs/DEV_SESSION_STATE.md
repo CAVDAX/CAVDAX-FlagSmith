@@ -1,13 +1,33 @@
 # CAVDAX for Flagsmith: Active Development Session State (`DEV_SESSION_STATE.md`)
 
 > **Repository**: `CAVDAX/CAVDAX-FlagSmith`  
-> **Session Timestamp**: `2026-11-27T19:30:00+05:30`  
+> **Session Timestamp**: `2026-12-07T16:52:00+05:30`  
 > **Active Branch**: `main` (Integration branch: `main`)  
-> **Status**: Toggle Wars Track 03 Production Deployment Verified (`https://cavdax-flagsmith.sahnirmaan.live`), `@cavdax/flagsmith-mcp@1.0.3` (6 MCP Tools, AST Code Inspector, Sigstore Provenance, 187/187 Automated Tests Passing), Master README Invariant Audit PASSED (0 S1/S2 Violations)
+> **Status**: Toggle Wars Track 03 Submission-Ready Hardening Complete (`@cavdax/flagsmith-mcp@1.0.3`, Per-Repo Flagsmith AST Scanning & Scoping, Fail-Closed Safe-Toggle, 195/195 Server + 9/9 MCP Package Tests Passing, Master README Invariant Audit PASSED)
 
 ---
 
 ## 🏆 Completed Milestones & Architectural Landings
+
+### 00p. Per-Repo Flagsmith Scoping, Real GitHub AST Scanner & Fail-Closed Governance (December 7, 2026)
+- **Per-Repo Node & Edge Scoping (`core/ingestion/flagsmithClient.js`, `core/graph/queries.js`)**:
+  - Updated `FlagsmithClient.syncToGraph` to key `FlagsmithFeature` nodes and dependency edges by `{name, repo}` instead of `{name}` alone, and removed silent fake-feature fallback when Flagsmith credentials are absent.
+  - Added `repo` filtering across `computeFlagBlastRadius`, `listFlagsmithFeatures`, and `listStaleFlags` (retaining empty-string backward compatibility for unscoped unit tests).
+- **Real Per-Repo GitHub AST Scan (`apps/server/repoFlagScan.js`, `core/ingestion/astScanner.js`)**:
+  - Exported `SUPPORTED_EXTENSIONS` from `astScanner.js` and built `scanGithubRepoFlags` + `ingestRepoFlagScan` using GitHub Trees and Contents APIs (capped at 40 files / 100 KB, using `ON CREATE SET` to preserve existing `enabled` state).
+  - Exposed `POST /api/flagsmith/scan-repo` in `apps/server/index.js` protected by `verifyUserRepoAccess` with 401/404 mapping.
+- **Truthful Fail-Closed Server Routes & MCP Scoping (`apps/server/index.js`, `core/mcp/server.js`, `apps/flagsmith-mcp/src/mcpServer.js`)**:
+  - Removed `fallbackFlagsmithFeatures`, auto-seeding on `GET /api/flagsmith/features`, hardcoded simulation latencies, and local-checkout scanning on `POST /api/flagsmith/sync`.
+  - Enforced fail-closed `503` when FalkorDB is offline and `404` (`FLAG_NOT_IN_REPO`) in `POST /api/flagsmith/safe-toggle` and `CavdaxMcpServer.executeSafeToggleFlag`.
+  - Updated `GET /api/dev/tier-check` to report real `flagsmithClient.isConfigured()` state and `null` counts instead of hardcoded `20` / `1`.
+  - Added optional `repo` parameter to all Flagsmith MCP tool schemas and handlers.
+- **`/flags` Client Wiring, Honest Empty States & Copy Alignment (`FlagBlastRadiusCard.jsx`, `App.jsx`, `DevConsolePage.jsx`, `LandingPage.jsx`)**:
+  - Fixed `App.jsx` `onConnectRepo` (`setIsConnectRepoModalOpen(true)`) and wired real `selectedFlagName` / `onSelectFlag` state plus `cavdax:user-changed` listener.
+  - Updated `FlagBlastRadiusCard.jsx` to send `?repo=` and `{ credentials: 'include' }`, fall back using the filtered `valid` list (`valid[0]`), handle `401` session expiration (`dropSession`), render honest empty/unscanned states with `Connect Repository` / `Scan Repository` actions, separate `409` gate blocks from general errors, and replace `|| 0.1` latency fallback with `'unavailable'`.
+  - Updated `DevConsolePage.jsx` to show `'Unavailable'` when counts are `null`.
+  - Replaced remaining `"Silent Cache Rot"` / `"segment overrides"` / raw EC2 IP references in `LandingPage.jsx` and `docs/HACKATHON_SUBMISSION_WRITEUP.md`, keeping unverified demo video URLs as placeholders.
+- **TDD & CI Verification (`apps/server/test/flagsmithRepoScope.test.mjs`, `scripts/test-ci.mjs`)**:
+  - Added 8 new unit/integration tests covering repo-scoped Cypher writes/queries, unconfigured sync, fail-closed `FLAG_NOT_IN_REPO`, and GitHub repo AST scanning; verified 195/195 server tests and 9/9 MCP package tests passing.
 
 ### 00o. Single-Line Hero Heading, Console-Dimensioned Flag Radar & Tag Border Purge (November 27–28, 2026)
 - **Single-Line Hero Headline & Track 03 Banner Unboxing (`LandingPage.jsx`)**:

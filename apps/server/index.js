@@ -36,7 +36,7 @@ import {
 } from '../../core/graph/queries.js';
 import { FlagsmithClient } from '../../core/ingestion/flagsmithClient.js';
 import { AstScanner } from '../../core/ingestion/astScanner.js';
-import { GitMiner } from '../../core/ingestion/gitMiner.js';
+import { scanGithubRepoFlags, ingestRepoFlagScan } from './repoFlagScan.js';
 import { BlastRadiusCalculator } from '../../core/graph/blastRadiusCalculator.js';
 import { ingestAdrFile } from '../../core/ingestion/parser.js';
 import { scanRepoAdrs, createAdrPullRequest, syncSupersededAdrPullRequest, listRepoBranches, GithubAdrError , proposeAdrPullRequest, createCiGatePullRequest} from './githubAdr.js';
@@ -1288,199 +1288,179 @@ app.get('/api/events', (req, res) => {
 // ============================================================================
 
 const flagsmithClient = new FlagsmithClient();
-const astScanner = new AstScanner();
-const gitMiner = new GitMiner();
 
-const fallbackFlagsmithFeatures = [
-  {
-    name: 'dark_mode',
-    id: 'feat_01',
-    enabled: true,
-    value: null,
-    description: 'Enables dark mode theme across entire web application',
-    tags: ['depends:theme_system', 'core'],
-    outgoing_dependencies: 1,
-    incoming_dependents: 2
-  },
-  {
-    name: 'premium_analytics',
-    id: 'feat_02',
-    enabled: true,
-    value: null,
-    description: 'High-frequency telemetry and export for Pro users',
-    tags: ['depends:dark_mode', 'depends:auth_v2'],
-    outgoing_dependencies: 2,
-    incoming_dependents: 1
-  },
-  {
-    name: 'analytics_dashboard',
-    id: 'feat_03',
-    enabled: true,
-    value: null,
-    description: 'Real-time charts and Bayesian conversion graphs',
-    tags: ['depends:premium_analytics'],
-    outgoing_dependencies: 1,
-    incoming_dependents: 0
-  },
-  {
-    name: 'theme_system',
-    id: 'feat_04',
-    enabled: true,
-    value: null,
-    description: 'Core CSS variables and design token engine',
-    tags: ['core', 'foundation'],
-    outgoing_dependencies: 0,
-    incoming_dependents: 1
-  },
-  {
-    name: 'auth_v2',
-    id: 'feat_05',
-    enabled: true,
-    value: null,
-    description: 'OAuth2 and WebAuthn hardware key authentication',
-    tags: ['security', 'core'],
-    outgoing_dependencies: 0,
-    incoming_dependents: 1
-  }
-];
-
-// 1. Sync feature flags and all 3 dependency signals (Tags, Static AST, Git Temporal Coupling) into FalkorDB
+// 1. Sync Flagsmith REST API flags and tag dependencies into FalkorDB for a repository
 app.post('/api/flagsmith/sync', async (req, res) => {
   try {
-    if (!isFalkorConnected) await initDb();
-
-    const __currentFilename = fileURLToPath(import.meta.url);
-    const __currentDirname = path.dirname(__currentFilename);
-    const repoRoot = path.resolve(__currentDirname, '../../');
-
-    let syncResult = { featuresIngested: 0, dependenciesIngested: 0, latencyMs: 0 };
-    let astDependenciesCount = 0;
-    let gitCouplingsCount = 0;
-
-    if (graph) {
-      // Signal 1: Tag-declared dependencies from Flagsmith REST API (or fallback features)
-      syncResult = await flagsmithClient.syncToGraph(graph, {
-        fallbackFeatures: fallbackFlagsmithFeatures,
-        ...(req.body || {})
-      });
-
-      // Signal 2: Static AST Code Analysis
-      try {
-        const astResult = await astScanner.scanDirectory(repoRoot);
-        if (astResult.dependencies.length > 0) {
-          const JUNK_NAMES = new Set(['forEach', 'length', 'includes', 'sort', 'getValue', 'hasFeature', 'isFeatureEnabled', 'getFeatureValue', 'map', 'filter', 'slice', 'push', 'pop', 'shift', 'unshift', 'keys', 'values', 'entries', 'toString', 'status', 'state', 'data', 'result', 'error']);
-          for (const dep of astResult.dependencies) {
-            if (JUNK_NAMES.has(dep.sourceFlag) || JUNK_NAMES.has(dep.targetFlag)) continue;
-            const relType = dep.relationship || 'DEPENDS_ON';
-            const cypher = `
-              MERGE (s:FlagsmithFeature {name: $sourceFlag})
-              MERGE (t:FlagsmithFeature {name: $targetFlag})
-              MERGE (s)-[r:${relType} {confidence: $confidence, signal: $signal, file: $file}]->(t)
-              RETURN s.name, t.name
-            `;
-            await graph.query(cypher, {
-              params: {
-                sourceFlag: dep.sourceFlag,
-                targetFlag: dep.targetFlag,
-                confidence: dep.confidence,
-                signal: dep.signal,
-                file: dep.file || '',
-              },
-            });
-          }
-          astDependenciesCount = astResult.dependencies.length;
-        }
-      } catch (astErr) {
-        console.warn('[Flagsmith Sync] AST static analysis skipped:', astErr.message);
-      }
-
-      // Signal 3: Git Temporal Coupling Analysis
-      try {
-        const featureListResult = await listFlagsmithFeatures(graph);
-        const knownFlags = (featureListResult.features || []).map(f => f.name);
-        if (knownFlags.length > 0) {
-          const gitResult = await gitMiner.mineGitRepository(repoRoot, knownFlags);
-          if (gitResult.couplings.length > 0) {
-            for (const c of gitResult.couplings) {
-              const cypher = `
-                MERGE (s:FlagsmithFeature {name: $sourceFlag})
-                MERGE (t:FlagsmithFeature {name: $targetFlag})
-                MERGE (s)-[r:CO_CHANGED {confidence: $confidence, signal: $signal, jaccard: $jaccard}]->(t)
-                RETURN s.name, t.name
-              `;
-              await graph.query(cypher, {
-                params: {
-                  sourceFlag: c.sourceFlag,
-                  targetFlag: c.targetFlag,
-                  confidence: c.confidence,
-                  signal: c.signal,
-                  jaccard: c.jaccardIndex,
-                },
-              });
-            }
-            gitCouplingsCount = gitResult.couplings.length;
-          }
-        }
-      } catch (gitErr) {
-        console.warn('[Flagsmith Sync] Git temporal mining skipped:', gitErr.message);
-      }
-
-      const totalDeps = syncResult.dependenciesIngested + astDependenciesCount + gitCouplingsCount;
-      broadcastEvent('FLAGSMITH_SYNCED', { ...syncResult, totalDependencies: totalDeps });
-
-      return res.json({
-        success: true,
-        message: 'Flagsmith 3-Signal dependency mesh successfully synchronized to FalkorDB.',
-        featuresIngested: syncResult.featuresIngested,
-        tagDependenciesIngested: syncResult.dependenciesIngested,
-        astDependenciesIngested: astDependenciesCount,
-        gitCouplingsIngested: gitCouplingsCount,
-        totalDependenciesIngested: totalDeps,
-        latencyMs: syncResult.latencyMs,
-      });
-    } else {
-      // In-memory simulation fallback
-      broadcastEvent('FLAGSMITH_SYNCED', { featuresIngested: fallbackFlagsmithFeatures.length, dependenciesIngested: 3, latencyMs: 0.8 });
-      return res.json({
-        success: true,
-        message: 'Synchronized in simulation mode (FalkorDB offline).',
-        featuresIngested: fallbackFlagsmithFeatures.length,
-        tagDependenciesIngested: 3,
-        astDependenciesIngested: 2,
-        gitCouplingsIngested: 1,
-        totalDependenciesIngested: 6,
-        latencyMs: 0.8,
+    const repo = typeof req.body?.repo === 'string' ? req.body.repo.trim() : '';
+    if (!repo || !repo.includes('/')) {
+      return res.status(400).json({
+        success: false,
+        error: 'Repository slug (owner/name) is required to synchronize Flagsmith flags.',
       });
     }
+
+    if (!(await verifyUserRepoAccess(req, repo))) {
+      return res.status(403).json({ success: false, error: 'Forbidden: repository access denied.' });
+    }
+
+    if (!isFalkorConnected) await initDb();
+    if (!graph) {
+      return res.status(503).json({
+        success: false,
+        error: 'FalkorDB graph database is offline. Cannot synchronize Flagsmith flags.',
+      });
+    }
+
+    const hasInlineFeatures = Array.isArray(req.body?.features);
+    if (!flagsmithClient.isConfigured() && !hasInlineFeatures) {
+      return res.json({
+        success: true,
+        configured: false,
+        repo,
+        message: 'Flagsmith API credentials are not configured on this server. Use Scan Repository to index flags from source code.',
+        featuresIngested: 0,
+        tagDependenciesIngested: 0,
+        astDependenciesIngested: 0,
+        gitCouplingsIngested: 0,
+        totalDependenciesIngested: 0,
+        latencyMs: 0,
+      });
+    }
+
+    const syncResult = await flagsmithClient.syncToGraph(graph, {
+      repo,
+      ...(hasInlineFeatures ? { features: req.body.features } : {}),
+    });
+
+    broadcastEvent('FLAGSMITH_SYNCED', {
+      repo,
+      ...syncResult,
+      totalDependencies: syncResult.dependenciesIngested,
+    });
+
+    return res.json({
+      success: true,
+      configured: flagsmithClient.isConfigured(),
+      repo,
+      message: 'Flagsmith API flags and tag dependencies synchronized to FalkorDB.',
+      featuresIngested: syncResult.featuresIngested,
+      tagDependenciesIngested: syncResult.dependenciesIngested,
+      astDependenciesIngested: 0,
+      gitCouplingsIngested: 0,
+      totalDependenciesIngested: syncResult.dependenciesIngested,
+      latencyMs: syncResult.latencyMs,
+    });
   } catch (err) {
     console.error('[Flagsmith Sync Error]:', err);
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// 2. List all synchronized Flagsmith feature flags with topological degree metrics
-app.get('/api/flagsmith/features', async (req, res) => {
+// 1b. Scan a connected GitHub repository's source files for Flagsmith SDK calls & AST dependencies
+app.post('/api/flagsmith/scan-repo', async (req, res) => {
   try {
-    if (!isFalkorConnected) await initDb();
-
-    if (graph) {
-      const result = await listFlagsmithFeatures(graph);
-      // If graph is empty, seed fallback feature flags automatically so UI has immediate data
-      if (result.total === 0) {
-        await flagsmithClient.syncToGraph(graph, { features: fallbackFlagsmithFeatures });
-        const seededResult = await listFlagsmithFeatures(graph);
-        return res.json({ success: true, ...seededResult });
-      }
-      return res.json({ success: true, ...result });
-    } else {
-      return res.json({
-        success: true,
-        features: fallbackFlagsmithFeatures,
-        total: fallbackFlagsmithFeatures.length,
-        latency_ms: 0.5,
-        simulation: true
+    const repo = typeof req.body?.repo === 'string' ? req.body.repo.trim() : '';
+    const branch = typeof req.body?.branch === 'string' && req.body.branch.trim() ? req.body.branch.trim() : 'main';
+    if (!repo || !repo.includes('/')) {
+      return res.status(400).json({
+        success: false,
+        error: 'Repository slug (owner/name) is required.',
       });
     }
+
+    if (!(await verifyUserRepoAccess(req, repo))) {
+      return res.status(403).json({ success: false, error: 'Forbidden: repository access denied.' });
+    }
+
+    if (!isFalkorConnected) await initDb();
+    if (!graph) {
+      return res.status(503).json({
+        success: false,
+        error: 'FalkorDB graph database is offline. Cannot store scanned repository flags.',
+      });
+    }
+
+    const [owner, repoName] = repo.split('/');
+    const token = req.session?.user?.accessToken || process.env.GITHUB_TOKEN || '';
+    const hrtStart = process.hrtime.bigint();
+
+    let scanResult;
+    try {
+      scanResult = await scanGithubRepoFlags({ token, owner, repo: repoName, branch });
+    } catch (scanErr) {
+      if (scanErr.status === 401) {
+        return res.status(401).json({
+          success: false,
+          error: 'GitHub session expired or unauthorized. Reconnect GitHub to scan this repository.',
+        });
+      }
+      if (scanErr.status === 404) {
+        return res.status(404).json({
+          success: false,
+          error: `Repository '${repo}' or branch '${branch}' was not found on GitHub.`,
+        });
+      }
+      throw scanErr;
+    }
+
+    const ingested = await ingestRepoFlagScan(graph, repo, scanResult);
+    const elapsedNs = process.hrtime.bigint() - hrtStart;
+    const latencyMs = parseFloat((Number(elapsedNs) / 1_000_000).toFixed(2));
+
+    broadcastEvent('FLAGSMITH_SYNCED', {
+      repo,
+      featuresIngested: ingested.featuresIngested,
+      totalDependencies: ingested.dependenciesIngested,
+      filesScanned: scanResult.filesScanned,
+      latencyMs,
+    });
+
+    return res.json({
+      success: true,
+      repo,
+      branch,
+      filesScanned: scanResult.filesScanned,
+      truncated: scanResult.truncated,
+      flagsFound: scanResult.flags.length,
+      featuresIngested: ingested.featuresIngested,
+      dependenciesIngested: ingested.dependenciesIngested,
+      latencyMs,
+    });
+  } catch (err) {
+    console.error('[Flagsmith Scan Repo Error]:', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// 2. List synchronized Flagsmith feature flags scoped to a repository
+app.get('/api/flagsmith/features', async (req, res) => {
+  try {
+    const repo = typeof req.query.repo === 'string' ? req.query.repo.trim() : '';
+    if (!repo) {
+      return res.json({
+        success: true,
+        repo: '',
+        features: [],
+        total: 0,
+        latency_ms: null,
+      });
+    }
+
+    if (!(await verifyUserRepoAccess(req, repo))) {
+      return res.status(403).json({ success: false, error: 'Forbidden: repository access denied.' });
+    }
+
+    if (!isFalkorConnected) await initDb();
+    if (!graph) {
+      return res.status(503).json({
+        success: false,
+        error: 'FalkorDB graph database is offline.',
+      });
+    }
+
+    const result = await listFlagsmithFeatures(graph, { repo });
+    return res.json({ success: true, repo, ...result });
   } catch (err) {
     console.error('[Flagsmith Features Error]:', err);
     res.status(500).json({ success: false, error: err.message });
@@ -1491,34 +1471,21 @@ app.get('/api/flagsmith/features', async (req, res) => {
 app.get('/api/flagsmith/stale', async (req, res) => {
   try {
     const days = parseInt(req.query.days || '90', 10);
+    const repo = typeof req.query.repo === 'string' ? req.query.repo.trim() : '';
+    if (repo && !(await verifyUserRepoAccess(req, repo))) {
+      return res.status(403).json({ success: false, error: 'Forbidden: repository access denied.' });
+    }
+
     if (!isFalkorConnected) await initDb();
-
-    if (graph) {
-      const result = await listStaleFlags(graph, { dayThreshold: days });
-      return res.json({ success: true, ...result });
-    } else {
-      // Simulation mode stale flags: flags enabled with 0 incoming dependents
-      const staleSim = fallbackFlagsmithFeatures
-        .filter(f => f.enabled && (!f.tags || !f.tags.some(t => t.startsWith('depends:') || t.startsWith('requires:'))))
-        .map(f => ({
-          name: f.name,
-          enabled: true,
-          description: f.description || '',
-          incoming_dependents: 0,
-          days_active: days,
-          status: 'CANDIDATE_FOR_SUNSET',
-          recommendation: `Flag '${f.name}' is enabled with 0 downstream dependents. Safe candidate to sunset and remove from codebase.`
-        }));
-
-      return res.json({
-        success: true,
-        stale_flags: staleSim,
-        total_stale: staleSim.length,
-        day_threshold: days,
-        latency_ms: 0.4,
-        simulation: true
+    if (!graph) {
+      return res.status(503).json({
+        success: false,
+        error: 'FalkorDB graph database is offline.',
       });
     }
+
+    const result = await listStaleFlags(graph, { dayThreshold: days, repo });
+    return res.json({ success: true, repo, ...result });
   } catch (err) {
     console.error('[Flagsmith Stale Flags Error]:', err);
     res.status(500).json({ success: false, error: err.message });
@@ -1529,72 +1496,57 @@ app.get('/api/flagsmith/stale', async (req, res) => {
 app.get('/api/flagsmith/blast-radius/:flagName', async (req, res) => {
   try {
     const { flagName } = req.params;
+    const repo = typeof req.query.repo === 'string' ? req.query.repo.trim() : '';
+    if (repo && !(await verifyUserRepoAccess(req, repo))) {
+      return res.status(403).json({ success: false, error: 'Forbidden: repository access denied.' });
+    }
+
     if (!isFalkorConnected) await initDb();
-
-    if (graph) {
-      const result = await computeFlagBlastRadius(graph, flagName);
-      return res.json({ success: true, ...result });
-    } else {
-      // Simulation mode blast radius lookup
-      const target = fallbackFlagsmithFeatures.find(f => f.name === flagName);
-      if (!target) {
-        return res.json({
-          success: true,
-          found: false,
-          flag_name: flagName,
-          downstream_impact_count: 0,
-          downstream_dependents: [],
-          upstream_prerequisites: [],
-          risk_tier: 'UNKNOWN',
-          safe_to_disable: true,
-          latency_ms: 0.4
-        });
-      }
-
-      const dependents = [];
-      if (flagName === 'dark_mode') {
-        dependents.push({ name: 'premium_analytics', enabled: true, depth: 1 });
-        dependents.push({ name: 'analytics_dashboard', enabled: true, depth: 2 });
-      } else if (flagName === 'premium_analytics') {
-        dependents.push({ name: 'analytics_dashboard', enabled: true, depth: 1 });
-      }
-
-      return res.json({
-        success: true,
-        found: true,
-        flag_name: flagName,
-        enabled: target.enabled,
-        description: target.description,
-        downstream_impact_count: dependents.length,
-        downstream_dependents: dependents,
-        upstream_prerequisites: target.tags.filter(t => t.startsWith('depends:')).map(t => ({ name: t.replace('depends:', ''), enabled: true, depth: 1 })),
-        blocked_features: [],
-        risk_tier: dependents.length >= 2 ? 'HIGH' : (dependents.length === 1 ? 'MODERATE' : 'LOW'),
-        safe_to_disable: dependents.length === 0,
-        latency_ms: 0.6,
-        simulation: true
+    if (!graph) {
+      return res.status(503).json({
+        success: false,
+        error: 'FalkorDB graph database is offline.',
       });
     }
+
+    const result = await computeFlagBlastRadius(graph, flagName, { repo });
+    return res.json({ success: true, repo, ...result });
   } catch (err) {
     console.error('[Flagsmith Blast Radius Error]:', err);
     res.status(500).json({ success: false, error: err.message });
   }
 });
 
-// 4. Safe Toggle Feature Flag (validates blast radius before toggling)
+// 4. Safe Toggle Feature Flag (validates blast radius before toggling, fails closed if offline/missing)
 app.post('/api/flagsmith/safe-toggle', async (req, res) => {
   try {
-    const { flagName, enabled, force } = req.body;
+    const { flagName, enabled, force, repo: rawRepo } = req.body || {};
+    const repo = typeof rawRepo === 'string' ? rawRepo.trim() : '';
     if (!flagName) {
       return res.status(400).json({ success: false, error: 'flagName is required' });
     }
+    if (repo && !(await verifyUserRepoAccess(req, repo))) {
+      return res.status(403).json({ success: false, error: 'Forbidden: repository access denied.' });
+    }
 
     if (!isFalkorConnected) await initDb();
+    if (!graph) {
+      return res.status(503).json({
+        success: false,
+        blocked: true,
+        code: 'GRAPH_OFFLINE',
+        error: 'FalkorDB graph database is offline. Safe toggle failed closed.',
+      });
+    }
 
-    // Check blast radius and prerequisites
-    let blastRadius = null;
-    if (graph) {
-      blastRadius = await computeFlagBlastRadius(graph, flagName);
+    const blastRadius = await computeFlagBlastRadius(graph, flagName, { repo });
+    if (repo && !blastRadius.found) {
+      return res.status(404).json({
+        success: false,
+        blocked: true,
+        code: 'FLAG_NOT_IN_REPO',
+        error: `Flag '${flagName}' was not found in repository '${repo}'.`,
+      });
     }
 
     // Safety Gate 1: If disabling, ensure no active downstream feature depends on this flag
@@ -1620,20 +1572,19 @@ app.post('/api/flagsmith/safe-toggle', async (req, res) => {
       });
     }
 
-    // Update in graph
-    if (graph) {
-      await graph.query(`
-        MATCH (f:FlagsmithFeature {name: $flagName})
-        SET f.enabled = $enabled, f.updatedAt = timestamp()
-        RETURN f.name AS name
-      `, { params: { flagName, enabled: Boolean(enabled) } });
-    }
+    await graph.query(`
+      MATCH (f:FlagsmithFeature {name: $flagName})
+      WHERE ($repo = '' OR f.repo = $repo)
+      SET f.enabled = $enabled, f.updatedAt = timestamp()
+      RETURN f.name AS name
+    `, { params: { flagName, enabled: Boolean(enabled), repo } });
 
-    broadcastEvent('FLAG_TOGGLED', { flagName, enabled: Boolean(enabled), forced: Boolean(force) });
+    broadcastEvent('FLAG_TOGGLED', { flagName, repo, enabled: Boolean(enabled), forced: Boolean(force) });
 
     return res.json({
       success: true,
       flagName,
+      repo,
       enabled: Boolean(enabled),
       forced: Boolean(force),
       blastRadius
@@ -1647,7 +1598,8 @@ app.post('/api/flagsmith/safe-toggle', async (req, res) => {
 // 5. Scan Code AST for Flagsmith SDK calls & infer dependencies (Signal 2 Static Inspector)
 app.post('/api/flagsmith/scan-code', async (req, res) => {
   try {
-    const { code, filePath = 'snippet.js' } = req.body;
+    const { code, filePath = 'snippet.js', repo: rawRepo } = req.body || {};
+    const repo = typeof rawRepo === 'string' ? rawRepo.trim() : '';
     if (!code || typeof code !== 'string') {
       return res.status(400).json({ success: false, error: 'code string is required' });
     }
@@ -1657,13 +1609,13 @@ app.post('/api/flagsmith/scan-code', async (req, res) => {
 
     if (!isFalkorConnected) await initDb();
 
-    // Enrich detected flags with live production states from FalkorDB
+    // Enrich detected flags with live states from FalkorDB
     const enrichedFlags = [];
     for (const flagName of result.flags) {
       let flagMeta = { name: flagName, exists: false, enabled: null, risk_tier: 'UNKNOWN' };
       if (graph) {
         try {
-          const record = await computeFlagBlastRadius(graph, flagName);
+          const record = await computeFlagBlastRadius(graph, flagName, { repo });
           if (record && record.found) {
             flagMeta = {
               name: flagName,
@@ -2906,17 +2858,17 @@ app.get('/api/dev/tier-check', (req, res) => {
     tier_meta: effectiveMeta,
     hackathon_mode: globalHackathonMode,
     flagsmith: {
-      connected: true,
+      connected: flagsmithClient.isConfigured(),
       api_url: process.env.FLAGSMITH_API_URL || 'http://flagsmith-api:8000/api/v1/',
-      feature_count: Array.isArray(fallbackFlagsmithFeatures) ? fallbackFlagsmithFeatures.length : 20,
-      stale_count: 1,
+      feature_count: null,
+      stale_count: null,
       graph_name: process.env.FALKORDB_GRAPH_NAME || 'cavdax_flagsmith_graph',
       mcp_tools_active: 6,
       mcp_package: '@cavdax/flagsmith-mcp@1.0.3',
       signals: {
-        signal_1_api: 'CONNECTED (v2.295.2 API)',
-        signal_2_ast: 'ACTIVE (Tree-sitter/Babel AST)',
-        signal_3_git: 'ACTIVE (Jaccard Temporal Co-change)'
+        signal_1_api: flagsmithClient.isConfigured() ? 'CONFIGURED' : 'UNCONFIGURED',
+        signal_2_ast: 'ACTIVE (AstScanner)',
+        signal_3_git: 'AVAILABLE'
       }
     },
     falkordb: {

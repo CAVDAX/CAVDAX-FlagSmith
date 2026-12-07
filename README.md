@@ -195,12 +195,13 @@ Add the Flagsmith safety gate to your AI coding agents in 10 seconds:
 
 | Endpoint | Method | Latency | Description |
 |---|---|---|---|
-| `/api/flagsmith/features` | `GET` | ~12ms | Returns all features, enabled states, and degree metrics |
-| `/api/flagsmith/blast-radius/:flag` | `GET` | ~34ms | Traverses FalkorDB multi-hop blast radius & governance verdicts |
-| `/api/flagsmith/safe-toggle` | `POST` | ~28ms | Validates dependencies; returns `409 Conflict` if unsafe |
+| `/api/flagsmith/features` | `GET` | ~12ms | Returns repository-scoped (`?repo=`) features, enabled states, and degree metrics |
+| `/api/flagsmith/blast-radius/:flag` | `GET` | ~34ms | Traverses FalkorDB multi-hop blast radius & governance verdicts (`?repo=`) |
+| `/api/flagsmith/safe-toggle` | `POST` | ~28ms | Validates dependencies; fails closed (`503`/`404`) or returns `409 Conflict` if unsafe |
 | `/api/flagsmith/scan-code` | `POST` | ~19ms | Analyzes code AST for SDK invocations, inferred dependencies & live status |
-| `/api/flagsmith/sync` | `POST` | ~31ms | Ingests Flagsmith features, AST signals, and Git history into FalkorDB |
-| `/api/flagsmith/stale` | `GET` | ~15ms | Detects stale flags (>90 days, 0 dependents) for dead code cleanup |
+| `/api/flagsmith/scan-repo` | `POST` | ~120ms | Scans a connected GitHub repository's source files for Flagsmith SDK calls & AST edges |
+| `/api/flagsmith/sync` | `POST` | ~31ms | Synchronizes Flagsmith REST API flags and tag dependencies into FalkorDB (`repo`) |
+| `/api/flagsmith/stale` | `GET` | ~15ms | Detects stale flags (>90 days, 0 dependents) scoped by `?repo=` |
 
 ---
 

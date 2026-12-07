@@ -15,7 +15,7 @@
 - **Self-Hosted Flagsmith API**: [`https://cavdax-flagsmith.sahnirmaan.live/flagsmith/api/v1/`](https://cavdax-flagsmith.sahnirmaan.live/flagsmith/api/v1/)
 - **GitHub Repository**: [`https://github.com/CAVDAX/CAVDAX-FlagSmith`](https://github.com/CAVDAX/CAVDAX-FlagSmith)
 - **Official npm Package**: [`@cavdax/flagsmith-mcp@1.0.3`](https://www.npmjs.com/package/@cavdax/flagsmith-mcp) *(Published with Sigstore SLSA Provenance via GitHub OIDC)*
-- **Demo Video Walkthrough**: *[Insert YouTube Link Here]*
+- **Demo Video Walkthrough**: *[Insert Under-3-Minute YouTube or Loom Demo URL Here]*
 
 ---
 
@@ -80,7 +80,7 @@ CAVDAX for Flagsmith constructs a real-time directed dependency graph in **Falko
 ```
 
 1. **Signal 1: Flagsmith REST API Ingestion (`core/ingestion/flagsmithClient.js`)**:
-   - Ingests flag definitions, tags, segment overrides, and prerequisite rules directly from Flagsmith. Confidence: **0.95**.
+   - Ingests flag definitions, tags, and prerequisite rules directly from Flagsmith. Confidence: **0.95**.
 2. **Signal 2: Static AST Code Analysis Scanner (`core/ingestion/astScanner.js`)**:
    - Traverses source code AST to detect `isFeatureEnabled`, `useFlags`, `getValue`, and nested boolean guard blocks (`GUARDS`, confidence: **0.85**; `CO_OCCURS_AND`, confidence: **0.75**).
 3. **Signal 3: Git Temporal Coupling Miner (`core/ingestion/gitMiner.js`)**:
@@ -136,7 +136,7 @@ npx @cavdax/flagsmith-mcp stale --days 90
 
 ## 🏗️ Technical Architecture & Self-Hosted Stack
 
-- **Flagsmith Self-Hosted Backend**: Flagsmith `v2.295.2` running in Docker on AWS EC2 (`15.135.78.65`, ap-southeast-2) with PostgreSQL 15.
+- **Flagsmith Self-Hosted Backend**: Flagsmith `v2.295.2` running in Docker Compose on AWS EC2 with PostgreSQL 15.
 - **Graph Engine**: FalkorDB (Redis-native GraphBLAS sparse matrix linear algebra).
 - **Core Intelligence API**: Node.js 24 + Express + Babel/Tree-Sitter AST Scanner + SimpleGit temporal miner.
 - **Client Web HUD**: React 18, Vite, Tailwind CSS, Monochromatic Obsidian theme with strict zero-emoji discipline.
@@ -162,7 +162,7 @@ npx @cavdax/flagsmith-mcp stale --days 90
 ## 🏆 Accomplishments We're Proud Of
 
 - **< 35ms Graph Traversal**: Complex multi-hop blast radius calculations run in sub-35ms, fast enough to run synchronously inside AI agent tool-calls.
-- **100% Automated Test Pass Rate**: 187/187 passing tests across AST scanners, Git miners, Bayesian aggregators, and MCP gates.
+- **100% Automated Test Pass Rate**: 195/195 server tests and 9/9 MCP package tests passing across AST scanners, repo scoping, Bayesian aggregators, and MCP gates.
 - **True Packaging**: Published directly on npm as `@cavdax/flagsmith-mcp@1.0.3` with Sigstore provenance. Zero installation required.
 - **Full Self-Hosted Deployment**: Live and running on AWS EC2 with real Flagsmith containers, FalkorDB, and interactive HUD.
 

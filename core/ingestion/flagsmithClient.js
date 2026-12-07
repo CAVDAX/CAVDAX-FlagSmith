@@ -134,27 +134,29 @@ export class FlagsmithClient {
    */
   async syncToGraph(graph, options = {}) {
     const hrtStart = process.hrtime.bigint();
+    const repo = typeof options.repo === 'string' ? options.repo : '';
     let rawFeatures = [];
 
-    if (options.features) {
+    if (Array.isArray(options.features)) {
       rawFeatures = options.features;
     } else if (this.isConfigured()) {
-      try {
-        rawFeatures = await this.fetchFeatures();
-      } catch (err) {
-        console.warn('[FlagsmithClient] Failed to fetch live features from API, using fallback:', err.message);
-        rawFeatures = options.fallbackFeatures || [];
-      }
+      rawFeatures = await this.fetchFeatures();
     } else {
-      rawFeatures = options.fallbackFeatures || [];
+      const elapsedNs = process.hrtime.bigint() - hrtStart;
+      const latencyMs = parseFloat((Number(elapsedNs) / 1_000_000).toFixed(2));
+      return {
+        featuresIngested: 0,
+        dependenciesIngested: 0,
+        latencyMs,
+      };
     }
 
     const { parsedFeatures, dependencies } = this.extractDependencies(rawFeatures);
 
-    // Upsert Features as (:FlagsmithFeature) nodes
+    // Upsert Features as (:FlagsmithFeature) nodes scoped by repo
     for (const f of parsedFeatures) {
       const query = `
-        MERGE (f:FlagsmithFeature {name: $name})
+        MERGE (f:FlagsmithFeature {name: $name, repo: $repo})
         SET f.id = $id,
             f.enabled = $enabled,
             f.value = $value,
@@ -166,6 +168,7 @@ export class FlagsmithClient {
       await graph.query(query, {
         params: {
           name: f.name,
+          repo,
           id: f.id,
           enabled: f.enabled,
           value: f.value ?? '',
@@ -175,7 +178,7 @@ export class FlagsmithClient {
       });
     }
 
-    // Upsert Dependencies as graph relationships
+    // Upsert Dependencies as repo-scoped graph relationships
     for (const dep of dependencies) {
       let relType = 'DEPENDS_ON';
       if (dep.relationship === 'ENABLES') {
@@ -185,9 +188,9 @@ export class FlagsmithClient {
       }
 
       const depQuery = `
-        MERGE (s:FlagsmithFeature {name: $sourceFlag})
-        MERGE (t:FlagsmithFeature {name: $targetFlag})
-        MERGE (s)-[r:${relType} {confidence: $confidence, signal: $signal, rawTag: $rawTag}]->(t)
+        MERGE (s:FlagsmithFeature {name: $sourceFlag, repo: $repo})
+        MERGE (t:FlagsmithFeature {name: $targetFlag, repo: $repo})
+        MERGE (s)-[r:${relType} {confidence: $confidence, signal: $signal, rawTag: $rawTag, repo: $repo}]->(t)
         RETURN s.name, t.name
       `;
 
@@ -198,6 +201,7 @@ export class FlagsmithClient {
           confidence: dep.confidence,
           signal: dep.signal,
           rawTag: dep.rawTag || '',
+          repo,
         },
       });
     }
