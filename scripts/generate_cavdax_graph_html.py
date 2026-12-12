@@ -61,28 +61,35 @@ def main():
         raw_nodes_json = nodes_file.read_text(encoding="utf-8")
         raw_edges_json = edges_file.read_text(encoding="utf-8")
         raw_legend_json = legend_file.read_text(encoding="utf-8")
-    else:
+    elif target_path.exists():
         print(f"==> Reading raw graph from: {target_path}")
         orig = target_path.read_text(encoding="utf-8")
         n_s = orig.find('const RAW_NODES = [')
         n_e = orig.find('];\nconst RAW_EDGES', n_s) + 1
         nodes = json.loads(orig[n_s + len('const RAW_NODES = '):n_e])
-        
+
         e_s = orig.find('const RAW_EDGES = [')
         e_e = orig.find('];\nconst LEGEND', e_s) + 1
         edges = json.loads(orig[e_s + len('const RAW_EDGES = '):e_e])
-        
+
         l_s = orig.find('const LEGEND = [')
         l_e = orig.find('];', l_s) + 1
         leg = json.loads(orig[l_s + len('const LEGEND = '):l_e])
-        
+
         raw_nodes_json = json.dumps(nodes, ensure_ascii=False)
         raw_edges_json = json.dumps(edges, ensure_ascii=False)
         raw_legend_json = json.dumps(leg, ensure_ascii=False)
-        
+
         nodes_file.write_text(raw_nodes_json, encoding="utf-8")
         edges_file.write_text(raw_edges_json, encoding="utf-8")
         legend_file.write_text(raw_legend_json, encoding="utf-8")
+    else:
+        print(
+            f"==> No graph source found in {target_path.parent} "
+            "(expected graph_nodes.json/graph_edges.json/graph_legend.json or graph.html). "
+            "Skipping branded graph build."
+        )
+        return
 
     html_template = f"""<!DOCTYPE html>
 <html lang="en" data-theme="dark">
