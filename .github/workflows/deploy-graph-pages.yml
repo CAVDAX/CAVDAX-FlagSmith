@@ -34,17 +34,26 @@ jobs:
           python-version: '3.11'
 
       - name: Build CAVDAX Knowledge Graph
+        id: build_graph
         run: |
           python scripts/generate_cavdax_graph_html.py
           if [ -f graphify-out/graph.html ] && [ ! -f graphify-out/index.html ]; then
             cp graphify-out/graph.html graphify-out/index.html
           fi
+          if [ -f graphify-out/graph.html ]; then
+            echo "has_graph=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_graph=false" >> "$GITHUB_OUTPUT"
+            echo "No graph artifact produced (graphify-out source missing/ignored). Skipping verify & deploy."
+          fi
 
       - name: Verify Knowledge Graph Markup Integrity
+        if: steps.build_graph.outputs.has_graph == 'true'
         run: |
           python scripts/verify-graph-integrity.py graphify-out/graph.html graphify-out/index.html
 
       - name: Deploy to gh-pages
+        if: steps.build_graph.outputs.has_graph == 'true'
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
